@@ -17,7 +17,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set search_path = public, extensions;
 
-select plan(31);
+select plan(33);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures, as postgres
@@ -113,6 +113,23 @@ select is(has_function_privilege('authenticated',
     'public.record_setup_intent_card(uuid, text, text)', 'execute'), false,
   'only the webhook records a saved card');
 
+-- ---------------------------------------------------------------------------
+-- Filmers only see requests they could accept
+-- ---------------------------------------------------------------------------
+
+select set_config('request.jwt.claims',
+  '{"sub":"22222222-2222-4222-8222-222222222222","role":"authenticated"}', true);
+set local role authenticated;
+
+select is(
+  (select count(*)::int from public.filming_requests
+    where id in ('c0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000004')),
+  0, 'an open request whose skater has not finished saving a card is not in a filmer''s Discover');
+select is(
+  (select count(*)::int from public.filming_requests where id = 'c0000000-0000-4000-8000-000000000002'),
+  1, 'once the card is saved, it is');
+
+reset role;
 set local role service_role;
 
 -- ---------------------------------------------------------------------------

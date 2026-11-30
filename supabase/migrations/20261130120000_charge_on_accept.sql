@@ -229,6 +229,31 @@ $$;
 revoke all on function public.accept_filming_request(uuid, integer) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
+-- Discover: only requests a filmer could accept
+-- ---------------------------------------------------------------------------
+
+-- The policy from 20261125120000, plus a saved card. Without one the request
+-- can't be accepted, so a skater who backed out of the card sheet would
+-- otherwise leave a request in every filmer's Discover that fails when they
+-- tap Accept.
+drop policy "bookable filmers read open requests" on public.filming_requests;
+
+create policy "bookable filmers read open requests"
+  on public.filming_requests for select to authenticated
+  using (
+    status = 'requested'
+    and starts_at > now()
+    and card_saved_at is not null
+    and skater_id <> auth.uid()
+    and (requested_filmer_id is null or requested_filmer_id = auth.uid())
+    and public.is_bookable_filmer(auth.uid())
+    and not exists (
+      select 1 from public.filming_request_passes p
+       where p.request_id = filming_requests.id and p.filmer_id = auth.uid()
+    )
+  );
+
+-- ---------------------------------------------------------------------------
 -- Cancelling an unpaid booking: no strike, no fee
 -- ---------------------------------------------------------------------------
 
