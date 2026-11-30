@@ -67,6 +67,15 @@ values
    'hourly_street', 42.3493, -71.0767,
    now() - interval '1 hour', now() + interval '1 hour', 'daylight', 'low');
 
+-- Since R2d (20261130120000_charge_on_accept.sql) a request can only be
+-- accepted once the skater has saved a card for it, so the open fixtures get
+-- one, as setup-intent and the setup_intent.succeeded webhook leave them.
+update public.filming_requests
+   set stripe_setup_intent_id   = 'seti_fixture_' || right(id::text, 2),
+       stripe_payment_method_id = 'pm_fixture',
+       card_saved_at            = now()
+ where status = 'requested';
+
 -- Accepted by filmer 2222 at $120 (2 hrs at $60).
 insert into public.filming_requests
   (id, skater_id, filmer_id, package, lat, lng, starts_at, ends_at,
@@ -279,34 +288,42 @@ select is(
 
 -- ---------------------------------------------------------------------------
 -- Accepting
+--
+-- Through accept_filming_request_for, the server-only function the
+-- accept-filming-request Edge Function calls with the signed-in filmer's id
+-- (R2d). The rules are unchanged; charge_on_accept_test.sql covers what R2d
+-- adds.
 -- ---------------------------------------------------------------------------
 
+reset role;
+set local role service_role;
+
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000003')$$,
+  $$select public.accept_filming_request_for('11111111-1111-4111-8111-111111111111', 'f0000000-0000-4000-8000-000000000003')$$,
   '42501', null, 'a skater cannot accept a request (they are not a filmer)');
 
 reset role;
 
 select set_config('request.jwt.claims',
   '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
-set local role authenticated;
+set local role service_role;
 
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000003')$$,
+  $$select public.accept_filming_request_for('33333333-3333-4333-8333-333333333333', 'f0000000-0000-4000-8000-000000000003')$$,
   '42501', null, 'a paused filmer cannot accept');
 
 reset role;
 
 select set_config('request.jwt.claims',
   '{"sub":"66666666-6666-4666-8666-666666666666","role":"authenticated"}', true);
-set local role authenticated;
+set local role service_role;
 
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000002')$$,
+  $$select public.accept_filming_request_for('66666666-6666-4666-8666-666666666666', 'f0000000-0000-4000-8000-000000000002')$$,
   '42501', null, 'only the named filmer can accept a named request');
 
 select lives_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000001')$$,
+  $$select public.accept_filming_request_for('66666666-6666-4666-8666-666666666666', 'f0000000-0000-4000-8000-000000000001')$$,
   'an active filmer can accept an open request');
 
 select results_eq(
@@ -319,22 +336,22 @@ reset role;
 
 select set_config('request.jwt.claims',
   '{"sub":"22222222-2222-4222-8222-222222222222","role":"authenticated"}', true);
-set local role authenticated;
+set local role service_role;
 
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000001')$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000001')$$,
   '22023', null, 'the first filmer to accept wins; a second accept is refused');
 
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000012')$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000012')$$,
   '22023', null, 'a request that has already started cannot be accepted');
 
 select lives_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000002')$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000002')$$,
   'the named filmer can accept their request');
 
 select lives_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000003')$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000003')$$,
   'a filmer can accept a park drop-in');
 select is(
   (select rate_cents from public.filming_requests
@@ -342,10 +359,10 @@ select is(
   4000, 'a park drop-in is the filmer''s flat drop-in price');
 
 select throws_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000004')$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000004')$$,
   '22023', null, 'a full edit cannot be accepted without a quote');
 select lives_ok(
-  $$select public.accept_filming_request('f0000000-0000-4000-8000-000000000004', 75000)$$,
+  $$select public.accept_filming_request_for('22222222-2222-4222-8222-222222222222', 'f0000000-0000-4000-8000-000000000004', 75000)$$,
   'a full edit can be accepted with a quote');
 select is(
   (select rate_cents from public.filming_requests

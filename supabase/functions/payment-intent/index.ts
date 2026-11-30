@@ -6,15 +6,17 @@
 // protected by the `payments_fee_model_consistent` check constraint. A client
 // that could name its own amount could book a $450 session for $1.
 //
-// Scope note: this charges with automatic capture, so calling it is what moves
-// money. Per 20261124120002_payments.sql the charge happens when the *filmer
-// accepts*, not when the skater taps "Confirm request" -- so the accept-time,
-// off-session variant (save a method at request time, charge it on accept)
-// is still to be designed. See the PR description; R2c wires the on-session
-// path first.
+// A filming session is charged off-session when the filmer accepts
+// (accept-filming-request, R2d), so this is the on-session path: paying a
+// payment that hasn't been charged yet, and retrying a declined session
+// charge with another card -- PaymentStatusScreen's "Use another payment
+// method to keep it". The retry reuses the intent the off-session charge
+// left in requires_payment_method, so the payment never has two.
 import { stripe, STRIPE_API_VERSION } from '../_shared/stripe.ts';
 import { adminClient, callerClient, requireUser, Unauthorized } from '../_shared/supabase.ts';
 import { fail, json, preflight } from '../_shared/http.ts';
+import { canPayOnSession, moneyMovementGate } from '../_shared/charging.ts';
+import { ensureCustomer } from '../_shared/customer.ts';
 
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -46,8 +48,8 @@ Deno.serve(async (req) => {
     if (payment.payer_id !== user.id) {
       return json({ error: 'Only the payer can pay a payment.' }, 403);
     }
-    if (payment.state !== 'pending' && payment.state !== 'processing') {
-      // Re-paying a released or refunded payment would double-charge.
+    if (!canPayOnSession(payment.state, payment.kind)) {
+      // Re-paying a held, released or refunded payment would double-charge.
       return json({ error: `This payment is already ${payment.state}.` }, 409);
     }
 
@@ -63,33 +65,11 @@ Deno.serve(async (req) => {
       .single();
     if (profileError) throw profileError;
 
-    if (!profile.identity_verified_at) {
-      return json({ error: 'identity_verification_required', requires: 'identity' }, 403);
-    }
-    if (profile.identity_is_adult !== true) {
-      // `profiles.age` is self-reported and may legitimately be 13. It is not
-      // a gate and must never be used as one -- this column is the gate.
-      return json({ error: 'adult_verification_required', requires: 'adult' }, 403);
-    }
+    const refusal = moneyMovementGate(profile);
+    if (refusal) return json(refusal, 403);
 
-    // --- The Customer, created lazily --------------------------------------
-    let customerId = profile.stripe_customer_id;
-    if (!customerId) {
-      const customer = await stripe.customers.create({
-        email: user.email,
-        metadata: { user_id: user.id },
-      });
-      customerId = customer.id;
-
-      // Written with the admin client: stripe_customer_id is excluded from the
-      // authenticated column GRANT precisely so a client cannot point itself
-      // at someone else's saved cards.
-      const { error: customerWriteError } = await db
-        .from('profiles')
-        .update({ stripe_customer_id: customerId })
-        .eq('id', user.id);
-      if (customerWriteError) throw customerWriteError;
-    }
+    // --- The Customer, created lazily (shared with setup-intent) ------------
+    const customerId = await ensureCustomer(db, user, profile.stripe_customer_id);
 
     // --- The PaymentIntent, created once -----------------------------------
     // Reused if this row already has one, so a user who backgrounds the app

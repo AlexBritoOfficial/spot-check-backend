@@ -158,6 +158,38 @@ Deno.serve(async (req) => {
         break;
       }
 
+      // --- Saved cards (R2d) ----------------------------------------------
+      // setup-intent saved the skater's card at "Confirm request"; recording
+      // it on the request is what lets a filmer accept it. The SQL only
+      // accepts the SetupIntent the request issued, and only while it is
+      // open, so a replayed or foreign event cannot swap a booking's card.
+      case 'setup_intent.succeeded': {
+        const intent = event.data.object;
+        const requestId = intent.metadata?.filming_request_id ?? null;
+        const paymentMethodId = typeof intent.payment_method === 'string'
+          ? intent.payment_method
+          : intent.payment_method?.id ?? null;
+        if (!requestId || !paymentMethodId) {
+          // A SetupIntent from somewhere else (a dashboard test, say).
+          console.warn(`setup intent ${intent.id} has no request or card; ignoring`);
+          break;
+        }
+
+        const { error } = await db.rpc('record_setup_intent_card', {
+          p_request_id: requestId,
+          p_setup_intent_id: intent.id,
+          p_payment_method_id: paymentMethodId,
+        });
+        if (error?.code === '22023') {
+          // The request was accepted or cancelled before the card landed.
+          // Not retryable, so not a 500: nothing will ever change that.
+          console.warn(`setup intent ${intent.id} arrived for a closed request ${requestId}`);
+          break;
+        }
+        if (error) throw error;
+        break;
+      }
+
       // --- Payments ------------------------------------------------------
       case 'payment_intent.processing':
       case 'payment_intent.succeeded':

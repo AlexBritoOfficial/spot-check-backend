@@ -1,11 +1,13 @@
 # Edge Functions
 
-Six functions, five of them called by the iOS app and one called by Stripe.
+Eight functions, seven of them called by the iOS app and one called by Stripe.
 
 | Function                    | Auth             | Does                                                                             |
 | --------------------------- | ---------------- | -------------------------------------------------------------------------------- |
 | `identity-session`          | user JWT         | Starts/resumes a Stripe Identity session, returns its `client_secret`            |
-| `payment-intent`            | user JWT         | PaymentIntent + ephemeral key for an existing `payments` row                     |
+| `setup-intent`              | user JWT         | Saves the skater's card for a request at "Confirm request" (SetupIntent)         |
+| `accept-filming-request`    | user JWT         | A filmer accepts, and the saved card is charged off-session                      |
+| `payment-intent`            | user JWT         | On-session PaymentIntent for a `payments` row; retries a declined session charge |
 | `connect-onboarding`        | user JWT         | Creates/refreshes a Connect **Express** account link                             |
 | `release-payment`           | user JWT         | The payee delivers; transfers their share and releases                           |
 | `submit-filmer-application` | user JWT         | Submits an application to film, records background-check consent; QA mock review |
@@ -20,10 +22,19 @@ The canvas draws four steps (`ClipVaultScreen.swift:55-60`). Where each is writt
 
 | Step                | Written by                                                 |
 | ------------------- | ---------------------------------------------------------- |
-| Charged & held      | `stripe-webhook`, on `payment_intent.succeeded`            |
+| Card saved          | `setup-intent`, then `stripe-webhook` on `setup_intent.succeeded` |
+| Charged & held      | `accept-filming-request` charges; `stripe-webhook` on `payment_intent.succeeded` |
 | Both confirmed      | `confirm_session_happened()` — either party, own side only |
 | Raw clips delivered | `release-payment`, payee only                              |
 | Filmer paid         | the same call — **delivering is what releases the money**  |
+
+**The charge is made when a filmer accepts** (CheckoutScreen's "WHEN YOU'RE CHARGED"), off-session
+from the card saved at Confirm request. Accepting is therefore an Edge Function, not an RPC the app
+calls: `accept_filming_request_for` (service role only) accepts and writes the pending charge in one
+transaction, and `accept-filming-request` collects it. **A decline keeps the booking** (Alex,
+2026-11-30): the payment goes to `declined`, the skater retries on the same intent through
+`payment-intent`, and until it is paid either side can cancel with no strike and no fee. Refunding a
+cancelled paid booking and collecting the late fee are R2e; until then they are done by hand.
 
 **Delivery is the release trigger.** The filmer sending the clip pays them (Alex, 2026-11-24), which
 is what `ClipUploadScreen.swift:66` promised all along. The last two steps are therefore one atomic
@@ -107,7 +118,7 @@ who stays unbookable forever.
 
 | Destination | Scope              | Events                                                            |
 | ----------- | ------------------ | ----------------------------------------------------------------- |
-| Platform    | Your account       | the 11 identity / payment_intent / charge / payment_method events |
+| Platform    | Your account       | the 12 identity / setup_intent / payment_intent / charge / payment_method events |
 | Connect     | Connected accounts | `account.updated` only                                            |
 
 Both point at the same URL: `https://<ref>.supabase.co/functions/v1/stripe-webhook`
@@ -117,13 +128,14 @@ payloads carry no object data, and this handler reads `event.data.object` fields
 version** to `2026-11-18.endive` — the same version `_shared/stripe.ts` pins, so payload shapes
 match the code.
 
-The 11 for the platform destination:
+The 12 for the platform destination:
 
 ```
 identity.verification_session.verified
 identity.verification_session.requires_input
 identity.verification_session.processing
 identity.verification_session.canceled
+setup_intent.succeeded
 payment_intent.processing
 payment_intent.succeeded
 payment_intent.payment_failed
