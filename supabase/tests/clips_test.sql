@@ -20,7 +20,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set search_path = public, extensions;
 
-select plan(69);
+select plan(70);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures, inserted as postgres so they bypass RLS (triggers still fire)
@@ -265,6 +265,13 @@ select throws_ok(
   'a clip''s video must sit under its poster''s own prefix (no pointing at someone else''s object)');
 
 select throws_ok(
+  $$insert into public.clips (poster_id, video_path, visibility)
+    values ('11111111-1111-4111-8111-111111111111',
+            '11111111-1111-4111-8111-111111111111/k10.mp4', 'public')$$,
+  '23505', null,
+  'one video backs one clip (a second, public row cannot re-expose a private clip''s video)');
+
+select throws_ok(
   $$insert into public.clips (poster_id, spot_id, video_path)
     values ('11111111-1111-4111-8111-111111111111', 'c1000000-0000-4000-8000-000000000002',
             '11111111-1111-4111-8111-111111111111/bad5.mp4')$$,
@@ -456,7 +463,7 @@ select throws_ok(
 
 select throws_ok(
   $$insert into public.filmer_portfolio_clips (filmer_id, clip_id, position)
-    values ('22222222-2222-4222-8222-222222222222', 'cc000000-0000-4000-8000-000000000003', 3)$$,
+    values ('22222222-2222-4222-8222-222222222222', 'cc000000-0000-4000-8000-000000000003', 4)$$,
   '42501', null, 'a filmer cannot add a clip credited to another filmer');
 
 select results_eq(
@@ -486,14 +493,10 @@ select throws_ok(
        and clip_id = 'cc000000-0000-4000-8000-000000000006'$$,
   '42501', null, 'a portfolio entry can be reordered, not repointed at another clip');
 
-set constraints filmer_portfolio_clips_filmer_position_key immediate;
-
 select throws_ok(
   $$insert into public.filmer_portfolio_clips (filmer_id, clip_id, position)
     values ('22222222-2222-4222-8222-222222222222', 'cc000000-0000-4000-8000-000000000005', 0)$$,
   '23505', null, 'two portfolio clips cannot share a position');
-
-set constraints filmer_portfolio_clips_filmer_position_key deferred;
 
 reset role;
 
